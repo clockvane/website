@@ -24,4 +24,4 @@ As a <persona>, I want <capability> so that <outcome>.
 Depends on #
 
 ## Notes for the implementer
-Size: S / M / L · Suggested role: sde2 / sde3
+Size: S / M / L · Suggested role: engineer / principal-design-engineer

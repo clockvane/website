@@ -2,7 +2,7 @@
 
 | Release manager | Date | Commit | Staging URL |
 |-----------------|------|--------|-------------|
-| devops-lead | | | |
+| devops | | | |
 
 ## Scope
 Merged PRs since last release (from Conventional Commits).

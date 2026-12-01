@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| Owner | product-owner |
+| Owner | product-lead |
 | Status | Draft / In review / Approved (Gate 1) |
 | Last updated | YYYY-MM-DD |
 
