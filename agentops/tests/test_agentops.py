@@ -91,7 +91,7 @@ class FakeGH:
 
 def pr(n, sha, labels, branch=None, body="Closes #1", created=NOW - 3600):
     return {"number": n, "headRefOid": sha, "labels": [{"name": l} for l in labels], "isDraft": False,
-            "headRefName": branch or f"sde2/{n}-x", "body": body,
+            "headRefName": branch or f"engineer/{n}-x", "body": body,
             "createdAt": dt.datetime.fromtimestamp(created, dt.timezone.utc).isoformat()}
 
 
@@ -113,25 +113,65 @@ class GlobAndReviewers(unittest.TestCase):
         self.assertTrue(ao.path_matches(".github/workflows/ci.yml", [".github/workflows/**"]))
 
     def test_code_pr(self):
-        r = ao.required_reviewers(["src/pages/index.astro"], ["agent:sde2"], "sde2", MATRIX)
-        self.assertEqual(r, ["code-reviewer", "qa-engineer"])
+        # one reviewer: QA no longer approves PRs (CI is the evidence)
+        r = ao.required_reviewers(["src/pages/index.astro"], ["agent:engineer"], "engineer", MATRIX)
+        self.assertEqual(r, ["code-reviewer"])
 
-    def test_docs_pr_by_po_substitutes(self):
-        r = ao.required_reviewers(["docs/product/PRD.md"], ["agent:product-owner"], "product-owner", MATRIX)
-        self.assertEqual(r, ["eng-manager"])
+    def test_docs_pr_by_product_lead_substitutes(self):
+        r = ao.required_reviewers(["docs/product/PRD.md"], ["agent:product-lead"], "product-lead", MATRIX)
+        self.assertEqual(r, ["tech-lead"])
 
     def test_pipeline_pr(self):
-        r = ao.required_reviewers([".github/workflows/ci.yml"], [], "devops-engineer", MATRIX)
-        self.assertEqual(r, ["security-reviewer", "devops-lead"])
-        r = ao.required_reviewers([".github/workflows/ci.yml"], [], "devops-lead", MATRIX)
-        self.assertEqual(r, ["security-reviewer", "tech-lead"])
+        r = ao.required_reviewers([".github/workflows/ci.yml"], [], "engineer", MATRIX)
+        self.assertEqual(r, ["devops"])
+        r = ao.required_reviewers([".github/workflows/ci.yml"], [], "devops", MATRIX)
+        self.assertEqual(r, ["tech-lead"])
 
     def test_labels_and_deps(self):
-        r = ao.required_reviewers(["src/x.ts", "package.json"], ["ui-review", "arch-impact"], "sde3", MATRIX)
-        self.assertEqual(r, ["code-reviewer", "security-reviewer", "qa-engineer", "ux-designer", "tech-lead"])
+        r = ao.required_reviewers(["src/x.ts", "package.json"], ["ui-review", "arch-impact"], "engineer", MATRIX)
+        self.assertEqual(r, ["code-reviewer", "principal-design-engineer", "tech-lead"])
+        # a Dependabot lockfile bump: the code reviewer alone
+        r = ao.required_reviewers(["package.json", "package-lock.json"], ["dependencies"], "devops", MATRIX)
+        self.assertEqual(r, ["code-reviewer"])
+
+    def test_security_sees_only_sensitive_code(self):
+        r = ao.required_reviewers(["src/lib/contact/handler.ts"], [], "engineer", MATRIX)
+        self.assertEqual(r, ["code-reviewer", "security-reviewer"])
+        r = ao.required_reviewers(["infra/cloudflare/enquiry-worker/index.ts"], [], "devops", MATRIX)
+        self.assertEqual(r, ["security-reviewer", "tech-lead"])
+        r = ao.required_reviewers(["src/components/Hero.astro", "src/styles/global.css"], [], "engineer", MATRIX)
+        self.assertNotIn("security-reviewer", r)
+
+    def test_gates(self):
+        self.assertEqual(ao.required_reviewers(["docs/sdlc/STATUS.md"], ["gate:3"], "product-lead", MATRIX),
+                         ["devops", "tech-lead", "qa-engineer"])
+        self.assertEqual(ao.required_reviewers(["docs/sdlc/STATUS.md"], ["gate:2"], "product-lead", MATRIX),
+                         ["tech-lead"])
+
+    def test_every_matrix_role_has_a_role_file(self):
+        roles = set(MATRIX["order"]) | set(MATRIX["fallback_reviewers"])
+        for rule in MATRIX["path_rules"]:
+            roles.update(rule["reviewers"])
+        for reviewers in MATRIX["label_rules"].values():
+            roles.update(reviewers)
+        roles.update(v for k, v in MATRIX["author_substitutes"].items() if k != "_readme")
+        for role in sorted(roles):
+            self.assertTrue((ao.REPO_ROOT / ".claude" / "agents" / f"{role}.md").exists(), role)
+
+    def test_retired_roles_route_to_their_successors(self):
+        self.assertEqual(ao.role_from(["agent:devops-engineer", "status:ready"]), "devops")
+        self.assertEqual(ao.role_from(["agent:sde2"]), "engineer")
+        self.assertEqual(ao.role_from(["agent:eng-manager"]), "product-lead")
+        self.assertEqual(ao.role_from([], "ux-designer/140-hero"), "principal-design-engineer")
+        self.assertEqual(ao.role_from([], "dependabot/npm_and_yarn/glob-14.0.7"), "devops")
+        self.assertEqual(ao.role_from(["agent:qa-engineer"]), "qa-engineer")
+        self.assertIsNone(ao.role_from([], "owner/eight-role-team"))
+        for old, new in ao.LEGACY_ROLES.items():
+            self.assertFalse((ao.REPO_ROOT / ".claude" / "agents" / f"{old}.md").exists(), old)
+            self.assertTrue((ao.REPO_ROOT / ".claude" / "agents" / f"{new}.md").exists(), new)
 
     def test_unmatched_file_falls_back(self):
-        r = ao.required_reviewers(["weird/file.txt"], [], "sde2", MATRIX)
+        r = ao.required_reviewers(["weird/file.txt"], [], "engineer", MATRIX)
         self.assertEqual(r, ["code-reviewer"])
 
 
@@ -315,23 +355,23 @@ class Dispatch(unittest.TestCase):
         return ao.Dispatcher(self.cfg, gh, self.state, NOW, apply=True)
 
     def test_ci_failure_goes_to_author(self):
-        gh = FakeGH(prs=[pr(5, "aaa", ["agent:sde2"])], checks={"aaa": [{"status": "completed", "conclusion": "failure"}]})
+        gh = FakeGH(prs=[pr(5, "aaa", ["agent:engineer"])], checks={"aaa": [{"status": "completed", "conclusion": "failure"}]})
         w = self.disp(gh).choose("build", "m")
-        self.assertEqual((w.role, w.action, w.pr), ("sde2", "fix", 5))
+        self.assertEqual((w.role, w.action, w.pr), ("engineer", "fix", 5))
 
     def test_first_missing_reviewer(self):
-        gh = FakeGH(prs=[pr(5, "aaa", ["agent:sde2"])], files={5: ["src/a.tsx"]})
+        gh = FakeGH(prs=[pr(5, "aaa", ["agent:engineer", "ui-review"])], files={5: ["src/a.tsx"]})
         w = self.disp(gh).choose("build", "m")
         self.assertEqual((w.role, w.action, w.head_sha), ("code-reviewer", "review", "aaa"))
         gh.status_map["aaa"] = [ok("code-reviewer")]
         w = self.disp(gh).choose("build", "m")
-        self.assertEqual(w.role, "qa-engineer")
+        self.assertEqual(w.role, "principal-design-engineer")
 
     def test_changes_requested_then_escalate(self):
-        gh = FakeGH(prs=[pr(5, "aaa", ["agent:sde2"])], files={5: ["src/a.tsx"]},
+        gh = FakeGH(prs=[pr(5, "aaa", ["agent:engineer"])], files={5: ["src/a.tsx"]},
                     statuses={"aaa": [bad("code-reviewer")]})
         w = self.disp(gh).choose("build", "m")
-        self.assertEqual((w.role, w.action), ("sde2", "fix"))
+        self.assertEqual((w.role, w.action), ("engineer", "fix"))
         gh.reviews[5] = ["<!-- agentops:review role=code-reviewer verdict=changes -->"] * 3
         d = self.disp(gh)
         d.handle_prs(gh.prs)
@@ -339,8 +379,8 @@ class Dispatch(unittest.TestCase):
 
     def test_pr_waiting_on_dependency_never_escalates_and_retries_after(self):
         body = "Closes #137\n\nDepends on #140 (services delivery for #128). PR #140 is still open."
-        gh = FakeGH(prs=[pr(141, "bdf", ["agent:sde2", "ui-review"], branch="sde2/137-about", body=body)],
-                    files={141: ["src/a.tsx"]}, statuses={"bdf": [bad("ux-designer")]},
+        gh = FakeGH(prs=[pr(141, "bdf", ["agent:engineer", "ui-review"], branch="engineer/137-about", body=body)],
+                    files={141: ["src/a.tsx"]}, statuses={"bdf": [bad("principal-design-engineer")]},
                     states={140: "open", 128: "open"})
         for _ in range(4):  # waiting: no fix run, no needs-human, however often the scheduler looks
             self.assertIsNone(self.disp(gh).handle_prs(gh.prs))
@@ -351,61 +391,61 @@ class Dispatch(unittest.TestCase):
         gh.states.update({140: "closed", 128: "closed"})
         w = self.disp(gh).handle_prs(gh.prs)
         # … but once #140 (and #128) are closed the author gets fresh attempts
-        self.assertEqual((w.role, w.action, w.pr, w.attempt_key), ("sde2", "fix", 141, "fix:141:bdf:after-128-140"))
+        self.assertEqual((w.role, w.action, w.pr, w.attempt_key), ("engineer", "fix", 141, "fix:141:bdf:after-128-140"))
         self.assertNotIn("label", [c[0] for c in gh.calls])
 
     def test_fix_commit_re_asks_only_reviewers_whose_files_changed(self):
         rv = lambda role, verdict, sha: f"<!-- agentops:review role={role} verdict={verdict} sha={sha} -->"
-        gh = FakeGH(prs=[pr(7, "0e1e001", ["agent:sde2", "ui-review"])],
+        gh = FakeGH(prs=[pr(7, "0e1e001", ["agent:engineer", "ui-review"])],
                     files={7: ["src/pages/about.astro", "docs/product/PRD.md", ".github/workflows/ci.yml"]},
                     reviews={7: [rv("code-reviewer", "approve", "0a1d001"), rv("qa-engineer", "approve", "0a1d001"),
-                                 rv("product-owner", "approve", "0a1d001"), rv("devops-lead", "approve", "0a1d001"),
-                                 rv("security-reviewer", "approve", "0a1d001"), rv("ux-designer", "changes", "0a1d001")]})
+                                 rv("product-lead", "approve", "0a1d001"), rv("devops", "approve", "0a1d001"),
+                                 rv("security-reviewer", "approve", "0a1d001"), rv("principal-design-engineer", "changes", "0a1d001")]})
         gh.compares = {("0a1d001", "0e1e001"): ["src/pages/about.astro"]}
         w = self.disp(gh).handle_prs(gh.prs)
         carried = sorted(c[3][len("agent-review/"):] for c in gh.calls if c[0] == "status")
         # product docs and the workflow did not change: those approvals stand
-        self.assertEqual(carried, ["devops-lead", "product-owner", "security-reviewer"])
-        # src changed: code and QA review again; UX asked for changes, so it reviews again too
+        self.assertEqual(carried, ["devops", "product-lead"])
+        # src changed: the code reviewer looks again; design asked for changes, so it reviews again too
         self.assertEqual((w.role, w.action), ("code-reviewer", "review"))
 
     def test_approvals_never_carry_on_gates_rebases_or_label_reviewers(self):
         rv = lambda role, sha: f"<!-- agentops:review role={role} verdict=approve sha={sha} -->"
         m = self.cfg.matrix
-        self.assertFalse(ao.carries_over("product-owner", ["src/a.ts"], ["gate:3"], "sde2", m))
-        self.assertFalse(ao.carries_over("ux-designer", ["src/a.ts"], ["ui-review"], "sde2", m))
-        self.assertTrue(ao.carries_over("ux-designer", ["docs/qa/x.md"], ["ui-review"], "sde2", m))
+        self.assertFalse(ao.carries_over("product-lead", ["src/a.ts"], ["gate:3"], "engineer", m))
+        self.assertFalse(ao.carries_over("principal-design-engineer", ["src/a.ts"], ["ui-review"], "engineer", m))
+        self.assertTrue(ao.carries_over("principal-design-engineer", ["docs/qa/x.md"], ["ui-review"], "engineer", m))
         self.assertEqual(ao.latest_approvals([rv("qa-engineer", "0aa0001"),
                                               "<!-- agentops:review role=qa-engineer verdict=changes sha=0aa0002 -->"]), {})
-        gh = FakeGH(prs=[pr(8, "0e1e002", ["agent:sde2"])], files={8: ["src/a.ts"]},
+        gh = FakeGH(prs=[pr(8, "0e1e002", ["agent:engineer"])], files={8: ["src/a.ts"]},
                     reviews={8: [rv("code-reviewer", "0a1d002"), rv("qa-engineer", "0a1d002")]})
         gh.compares = {}  # force-push: no clean diff from the old commit
         self.disp(gh).handle_prs(gh.prs)
         self.assertNotIn("status", [c[0] for c in gh.calls])
 
     def test_needs_human_goes_stale_when_a_new_commit_arrives(self):
-        gh = FakeGH(prs=[pr(9, "0a1d009", ["agent:sde2", "needs-human"])], files={9: ["src/a.ts"]})
+        gh = FakeGH(prs=[pr(9, "0a1d009", ["agent:engineer", "needs-human"])], files={9: ["src/a.ts"]})
         # first sight of the flag: left alone, the commit is remembered
         self.assertIsNone(self.disp(gh).handle_prs(gh.prs))
         self.assertEqual(gh.calls, [])
         self.assertIsNone(self.disp(gh).handle_prs(gh.prs))  # same commit, still held
         self.assertEqual(gh.calls, [])
         # a new commit (a merge of main): the flag comes off and reviews start again
-        gh.prs = [pr(9, "0e1e009", ["agent:sde2", "needs-human"])]
+        gh.prs = [pr(9, "0e1e009", ["agent:engineer", "needs-human"])]
         w = self.disp(gh).handle_prs(gh.prs)
         self.assertIn(("unlabel", 9, "needs-human"), gh.calls)
         self.assertEqual((w.role, w.action, w.head_sha), ("code-reviewer", "review", "0e1e009"))
 
     def test_needs_human_added_later_is_not_stripped_again(self):
-        gh = FakeGH(prs=[pr(9, "0a1d009", ["agent:sde2", "needs-human"])], files={9: ["src/a.ts"]})
+        gh = FakeGH(prs=[pr(9, "0a1d009", ["agent:engineer", "needs-human"])], files={9: ["src/a.ts"]})
         self.disp(gh).handle_prs(gh.prs)  # seen at A
-        gh.prs = [pr(9, "0e1e009", ["agent:sde2", "needs-human"])]
+        gh.prs = [pr(9, "0e1e009", ["agent:engineer", "needs-human"])]
         self.disp(gh).handle_prs(gh.prs)  # new head B: flag removed
         self.assertEqual(gh.calls.count(("unlabel", 9, "needs-human")), 1)
         # B is handled (flag gone), then a fix commit C lands and the dispatcher flags it again at C
-        gh.prs = [pr(9, "0c1c009", ["agent:sde2"])]
+        gh.prs = [pr(9, "0c1c009", ["agent:engineer"])]
         self.disp(gh).handle_prs(gh.prs)
-        gh.prs = [pr(9, "0c1c009", ["agent:sde2", "needs-human"])]
+        gh.prs = [pr(9, "0c1c009", ["agent:engineer", "needs-human"])]
         gh.calls.clear()
         for _ in range(3):  # the flag at C stays: no label churn
             self.assertIsNone(self.disp(gh).handle_prs(gh.prs))
@@ -415,7 +455,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(self.state.doc("needs_human_sha"), {})
 
     def test_all_approved_merges(self):
-        gh = FakeGH(prs=[pr(5, "aaa", ["agent:sde2"])], files={5: ["src/a.tsx"]},
+        gh = FakeGH(prs=[pr(5, "aaa", ["agent:engineer"])], files={5: ["src/a.tsx"]},
                     statuses={"aaa": [ok("code-reviewer"), ok("qa-engineer")]})
         self.assertIsNone(self.disp(gh).handle_prs(gh.prs))
         kinds = [c[0] for c in gh.calls]
@@ -423,9 +463,9 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(gh.calls[1][1:3], (5, "aaa"))
 
     def test_gate_pr_waits_for_owner(self):
-        gh = FakeGH(prs=[pr(7, "bbb", ["agent:eng-manager", "gate:1"], branch="eng-manager/3-gate")],
+        gh = FakeGH(prs=[pr(7, "bbb", ["agent:product-lead", "gate:1"], branch="product-lead/3-gate")],
                     files={7: ["docs/sdlc/STATUS.md"]},
-                    statuses={"bbb": [ok("product-owner")]})
+                    statuses={"bbb": [ok("tech-lead")]})  # the author's substitute
         self.assertIsNone(self.disp(gh).handle_prs(gh.prs))
         self.assertNotIn("merge", [c[0] for c in gh.calls])
         self.assertIn(("label", 7, ["needs-human"]), gh.calls)
@@ -434,39 +474,39 @@ class Dispatch(unittest.TestCase):
         self.assertIn("accepts every recommendation", note)
 
     def test_owner_feedback_routes_fix(self):
-        gh = FakeGH(prs=[pr(7, "bbb", ["agent:product-owner", "gate:1", "needs-human", "owner-feedback"])])
+        gh = FakeGH(prs=[pr(7, "bbb", ["agent:product-lead", "gate:1", "needs-human", "owner-feedback"])])
         w = self.disp(gh).choose("initiation", "m")
-        self.assertEqual((w.role, w.action, w.pr), ("product-owner", "fix", 7))
+        self.assertEqual((w.role, w.action, w.pr), ("product-lead", "fix", 7))
         self.assertIn("OWNER", w.note)
 
     def test_ready_issue_priority_and_deps(self):
         issues = [
-            {"number": 10, "labels": [{"name": n} for n in ["status:ready", "agent:sde2", "priority:p1", "phase:build"]], "body": "Depends on #9"},
-            {"number": 11, "labels": [{"name": n} for n in ["status:ready", "agent:sde3", "priority:p2", "phase:build"]], "body": ""},
-            {"number": 12, "labels": [{"name": n} for n in ["status:ready", "agent:sde3", "priority:p0", "phase:design"]], "body": ""},
+            {"number": 10, "labels": [{"name": n} for n in ["status:ready", "agent:engineer", "priority:p1", "phase:build"]], "body": "Depends on #9"},
+            {"number": 11, "labels": [{"name": n} for n in ["status:ready", "agent:engineer", "priority:p2", "phase:build"]], "body": ""},
+            {"number": 12, "labels": [{"name": n} for n in ["status:ready", "agent:engineer", "priority:p0", "phase:design"]], "body": ""},
         ]
         gh = FakeGH(issues=issues, states={9: "open"})
         w = self.disp(gh).choose("build", "m")
-        self.assertEqual((w.issue, w.role), (11, "sde3"))
+        self.assertEqual((w.issue, w.role), (11, "engineer"))
         gh.states[9] = "closed"
         w = self.disp(gh).choose("build", "m")
-        self.assertEqual((w.issue, w.role), (10, "sde2"))
+        self.assertEqual((w.issue, w.role), (10, "engineer"))
 
     def test_resume_and_give_up(self):
-        issues = [{"number": 4, "labels": [{"name": "status:in-progress"}, {"name": "agent:sde2"}], "body": ""}]
+        issues = [{"number": 4, "labels": [{"name": "status:in-progress"}, {"name": "agent:engineer"}], "body": ""}]
         gh = FakeGH(issues=issues)
         w = self.disp(gh).choose("build", "m")
         self.assertEqual((w.issue, w.action), (4, "implement"))
         self.state.bump("issue:4")
         self.state.bump("issue:4")
         w = self.disp(gh).choose("build", "m")
-        self.assertEqual(w.role, "eng-manager")
+        self.assertEqual(w.role, "product-lead")
         self.assertIn(("label", 4, ["needs-human"]), gh.calls)
 
     def test_plan_once_per_world(self):
         gh = FakeGH()
         w = self.disp(gh).choose("initiation", "sha1")
-        self.assertEqual((w.role, w.action), ("eng-manager", "plan"))
+        self.assertEqual((w.role, w.action), ("product-lead", "plan"))
         self.state.put("last_plan", {"world": w.world, "at": NOW - 1000, "result": "nothing"})
         self.assertIsNone(self.disp(gh).choose("initiation", "sha1"))
         self.assertIsNotNone(self.disp(gh).choose("initiation", "sha2"))
@@ -500,7 +540,7 @@ class Limits(unittest.TestCase):
             fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
             cfg = make_cfg(tmp, claude_bin=str(fake))
             st = ao.State(cfg)
-            rec = ao.run_claude(cfg, st, ao.Work("sde2", "implement", 3, note="x"), "build")
+            rec = ao.run_claude(cfg, st, ao.Work("engineer", "implement", 3, note="x"), "build")
             self.assertEqual(rec["session_id"], "sess-1")
             self.assertEqual(rec["outcome"], "usage-limit")
             self.assertGreater(st.doc("cooldown").get("until", 0), time.time())
@@ -555,17 +595,17 @@ class Hooks(unittest.TestCase):
 
     def test_guard_allows(self):
         for cmd in [
-            "git push -u origin HEAD", "git push origin sde2/42-main-page", "gh pr create --base main --title x",
+            "git push -u origin HEAD", "git push origin engineer/42-main-page", "gh pr create --base main --title x",
             "gh pr view 5 --json files", "npm run build", "cat .env.example", "grep -r 'process.env' src",
             "agentops/bin/post-review 5 approve - <<'EOF'\nok\nEOF", "rm -rf node_modules",
-            "git switch -c sde3/12-header origin/main", "npx playwright test", "docker build -t site .",
+            "git switch -c engineer/12-header origin/main", "npx playwright test", "docker build -t site .",
         ]:
             self.assertIsNone(guard.check(cmd), cmd)
 
     def test_protect_paths(self):
         root = "/repo"
         self.assertIsNotNone(protect.decide("agentops/config.json", root, "implement"))
-        self.assertIsNotNone(protect.decide("/repo/.claude/agents/sde2.md", root, "implement"))
+        self.assertIsNotNone(protect.decide("/repo/.claude/agents/engineer.md", root, "implement"))
         self.assertIsNotNone(protect.decide("CLAUDE.md", root, "implement"))
         self.assertIsNotNone(protect.decide(".env", root, "implement"))
         self.assertIsNotNone(protect.decide("/home/me/.bashrc", root, "implement"))
@@ -648,7 +688,7 @@ class LiveUsage(unittest.TestCase):
                         "print(json.dumps({'type':'result','subtype':'success','result':'DONE: x','num_turns':3}))\n")
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
         self.cfg.d["claude_bin"] = str(fake)
-        rec = ao.run_claude(self.cfg, self.st, ao.Work("sde2", "implement", 3, note="x"), "build",
+        rec = ao.run_claude(self.cfg, self.st, ao.Work("engineer", "implement", 3, note="x"), "build",
                             limits=ao.effective_limits(self.cfg), budget=1.5)
         self.assertEqual(rec["outcome"], "usage-limit-reached")
         self.assertEqual(rec["budget_usd"], 1.5)
@@ -729,7 +769,7 @@ class GuardApproval(unittest.TestCase):
         self.assertEqual(self.verdict(cmd, "plan"), "allow")
 
     def test_common_delivery_commands(self):
-        for cmd in ["git commit -m \"$(cat <<'EOF'\nfeat: header\n\nAgent-Role: sde3\nEOF\n)\"",
+        for cmd in ["git commit -m \"$(cat <<'EOF'\nfeat: header\n\nAgent-Role: engineer\nEOF\n)\"",
                     "cat > .agentops-scratch/pr.md <<'EOF'\n| aws | vercel |\nEOF\ngh pr create --body-file .agentops-scratch/pr.md",
                     "npm ci && npm run build 2>&1 | tail -20", "mkdir -p docs/product && cp docs/templates/PRD.md docs/product/PRD.md"]:
             self.assertEqual(self.verdict(cmd), "allow", cmd)
@@ -795,16 +835,16 @@ class AutoUnblock(unittest.TestCase):
             cfg = make_cfg(Path(t))
             st = ao.State(cfg)
             L = lambda *n: [{"name": x} for x in n]
-            issues = [{"number": 3, "labels": L("status:blocked", "agent:product-owner", "phase:initiation"), "body": "Depends on #2"},
-                      {"number": 4, "labels": L("status:blocked", "agent:product-owner", "phase:initiation"), "body": "Depends on #3"}]
+            issues = [{"number": 3, "labels": L("status:blocked", "agent:product-lead", "phase:initiation"), "body": "Depends on #2"},
+                      {"number": 4, "labels": L("status:blocked", "agent:product-lead", "phase:initiation"), "body": "Depends on #3"}]
             gh = FakeGH(issues=issues, states={2: "closed", 3: "open"})
             w = ao.Dispatcher(cfg, gh, st, NOW, apply=True).choose("initiation", "m")
-            self.assertEqual((w.role, w.action, w.issue), ("product-owner", "implement", 3))
+            self.assertEqual((w.role, w.action, w.issue), ("product-lead", "implement", 3))
             self.assertIn(("label", 3, ["status:ready"]), gh.calls)
             self.assertIn(("unlabel", 3, "status:blocked"), gh.calls)
             self.assertFalse(any(c[1] == 4 for c in gh.calls if c[0] in ("label", "unlabel")))
-            # blocked again later (e.g. the agent hit a problem): agentops leaves it to the EM
-            gh2 = FakeGH(issues=[dict(issues[0], labels=L("status:blocked", "agent:product-owner"))], states={2: "closed"})
+            # blocked again later (e.g. the agent hit a problem): agentops leaves it to the product lead
+            gh2 = FakeGH(issues=[dict(issues[0], labels=L("status:blocked", "agent:product-lead"))], states={2: "closed"})
             ao.Dispatcher(cfg, gh2, st, NOW, apply=True).choose("initiation", "m")
             self.assertFalse(any(c[0] == "label" for c in gh2.calls))
 
@@ -839,13 +879,13 @@ class BackToBack(unittest.TestCase):
         return ran
 
     def issues(self, *nums):
-        return [{"number": n, "labels": [{"name": x} for x in ("status:ready", "agent:sde2", "phase:build")], "body": ""}
+        return [{"number": n, "labels": [{"name": x} for x in ("status:ready", "agent:engineer", "phase:build")], "body": ""}
                 for n in nums]
 
     def test_runs_continue_back_to_back_until_no_work(self):
         ran = self.run_tick(self.issues(21, 22, 23), [])
         self.assertEqual([r[2] for r in ran[:3]], [21, 22, 23])  # no 10-min spacing inside one check
-        self.assertEqual(ran[3][:2], ("eng-manager", "plan"))   # then the EM plans once
+        self.assertEqual(ran[3][:2], ("product-lead", "plan"))   # then the product lead plans once
         self.assertEqual(len(ran), 4)
 
     def test_chain_stops_at_cap_and_after_a_failure(self):
@@ -879,7 +919,7 @@ ev(type="item.completed", item={"id": "i3", "type": "agent_message", "text": "Op
 ev(type="turn.completed", usage={"input_tokens": 1000, "cached_input_tokens": 500, "output_tokens": 200, "reasoning_output_tokens": 50})
 if out:
     open(out, "w").write("Opened PR #44.\nDONE: PR #44")
-assert "ux-designer" in prompt and "WORK ORDER" in prompt
+assert "principal-design-engineer" in prompt and "WORK ORDER" in prompt
 """
 
 
@@ -915,7 +955,7 @@ class CodexLane(unittest.TestCase):
         self.assertEqual(dt.datetime.fromtimestamp(t).strftime("%d %H:%M"), "27 01:05")
 
     def test_run_codex_records_usage_and_final(self):
-        rec = ao.run_codex(self.cfg, self.st, ao.Work("ux-designer", "implement", 30, note="x"), "design",
+        rec = ao.run_codex(self.cfg, self.st, ao.Work("principal-design-engineer", "implement", 30, note="x"), "design",
                            limits={"session": 85.0, "weekly": 85.0})
         self.assertEqual(rec["outcome"], "success", rec)
         self.assertEqual((rec["session_id"], rec["turns"], rec["final"]), ("th-123", 2, "Opened PR #44.\nDONE: PR #44"))
@@ -926,7 +966,7 @@ class CodexLane(unittest.TestCase):
 
     def test_run_codex_usage_limit_sets_codex_cooldown(self):
         os.environ["FAKE_MODE"] = "limit"
-        rec = ao.run_codex(self.cfg, self.st, ao.Work("sde2", "implement", 31, note="x"), "build")
+        rec = ao.run_codex(self.cfg, self.st, ao.Work("engineer", "implement", 31, note="x"), "build")
         self.assertEqual(rec["outcome"], "usage-limit")
         self.assertGreater(self.st.doc("cooldown-codex").get("until", 0), time.time())
         self.assertEqual(self.st.doc("cooldown"), {})  # the Claude lane is not affected
@@ -974,8 +1014,8 @@ class Lanes(unittest.TestCase):
 
     def test_issues_split_by_lane_and_fallback(self):
         L = lambda *n: [{"name": x} for x in n]
-        issues = [{"number": 30, "labels": L("status:ready", "agent:ux-designer", "priority:p0"), "body": ""},
-                  {"number": 31, "labels": L("status:ready", "agent:product-owner", "priority:p1"), "body": ""}]
+        issues = [{"number": 30, "labels": L("status:ready", "agent:engineer", "priority:p0"), "body": ""},
+                  {"number": 31, "labels": L("status:ready", "agent:product-lead", "priority:p1"), "body": ""}]
         gh = FakeGH(issues=issues)
         self.assertEqual(self.d(gh, "claude").choose("design", "m").issue, 31)
         self.assertEqual(self.d(gh, "codex").choose("design", "m").issue, 30)
@@ -985,17 +1025,17 @@ class Lanes(unittest.TestCase):
         self.assertIsNone(self.d(FakeGH(), "codex").choose("design", "m"))
 
     def test_parallel_reviews_but_no_review_during_a_fix(self):
-        gh = FakeGH(prs=[pr(40, "sha40", ["agent:sde2", "ui-review"], branch="sde2/31-hero")],
-                    files={40: ["src/components/Hero.astro"]})
+        gh = FakeGH(prs=[pr(40, "sha40", ["agent:engineer"], branch="engineer/31-hero")],
+                    files={40: ["src/components/Hero.astro", ".github/workflows/ci.yml"]})
         w = self.d(gh, "claude").handle_prs(gh.prs)
         self.assertEqual((w.role, w.action), ("code-reviewer", "review"))
         w = self.d(gh, "codex", busy={("pr", 40, "review")}).handle_prs(gh.prs)
-        self.assertEqual((w.role, w.action), ("ux-designer", "review"))
+        self.assertEqual((w.role, w.action), ("devops", "review"))
         self.assertIsNone(self.d(gh, "claude", busy={("pr", 40, "fix")}).handle_prs(gh.prs))
 
     def test_agent_pr_touching_workflows_waits_for_owner(self):
-        approve = [ok("devops-lead"), ok("security-reviewer")]
-        gh = FakeGH(prs=[pr(41, "s41", ["agent:devops-engineer"], branch="devops-engineer/9-ci")],
+        approve = [ok("devops"), ok("tech-lead")]
+        gh = FakeGH(prs=[pr(41, "s41", ["agent:devops"], branch="devops/9-ci")],
                     files={41: [".github/workflows/ci.yml"]}, statuses={"s41": approve})
         self.d(gh, "claude").handle_prs(gh.prs)
         self.assertIn(("label", 41, ["needs-human"]), gh.calls)
@@ -1006,14 +1046,14 @@ class Lanes(unittest.TestCase):
         self.d(gh2, "claude").handle_prs(gh2.prs)
         self.assertTrue(any(c[0] == "merge" for c in gh2.calls))
         # the codex lane never merges
-        gh3 = FakeGH(prs=[pr(43, "s43", ["agent:sde2"])], files={43: ["src/a.ts"]},
+        gh3 = FakeGH(prs=[pr(43, "s43", ["agent:engineer"])], files={43: ["src/a.ts"]},
                      statuses={"s43": [ok("code-reviewer"), ok("qa-engineer")]})
         self.d(gh3, "codex").handle_prs(gh3.prs)
         self.assertEqual(gh3.calls, [])
 
     def test_codex_prompt_has_role_procedure_and_rules(self):
-        text = ao.render_codex_prompt(ao.Work("ux-designer", "implement", 22, note="Implement issue #22."), "design", self.cfg)
-        for needle in ("Senior UX/UI Designer", "PROCEDURE `delivery-protocol`", "WORK ORDER", "ISSUE=22",
+        text = ao.render_codex_prompt(ao.Work("engineer", "implement", 22, note="Implement issue #22."), "design", self.cfg)
+        for needle in ("**Software Engineer**", "PROCEDURE `delivery-protocol`", "WORK ORDER", "ISSUE=22",
                        "apply_patch", "CLAUDE.md"):
             self.assertIn(needle, text)
 
@@ -1071,7 +1111,7 @@ class Workers(unittest.TestCase):
                           "/home/u/agents/site-codex-2"])
         ports = {ao.worker_port(w) for w in ("claude", "claude-2", "codex", "codex-2")}
         self.assertEqual(len(ports), 4)
-        self.assertIn("PORT=4412", ao.render_prompt(ao.Work("sde2", "implement", 3, note="x"), "build", "o/r", ao.worker_port("codex-2")))
+        self.assertIn("PORT=4412", ao.render_prompt(ao.Work("engineer", "implement", 3, note="x"), "build", "o/r", ao.worker_port("codex-2")))
         self.assertEqual((ao.worker_engine("codex-2"), ao.worker_number("codex-2"), ao.worker_number("claude")), ("codex", 2, 1))
 
     def test_active_workers_follow_codex_check(self):
@@ -1113,7 +1153,7 @@ class Workers(unittest.TestCase):
         self.assertEqual(ao.busy_work(self.st, "claude-2"), set())
 
     def test_same_reviewer_not_twice_but_different_reviewers_in_parallel(self):
-        gh = FakeGH(prs=[pr(40, "sha40", ["agent:sde2", "ui-review"], branch="sde2/31-hero")],
+        gh = FakeGH(prs=[pr(40, "sha40", ["agent:engineer", "ui-review"], branch="engineer/31-hero")],
                     files={40: ["src/components/Hero.astro"]})
         held = {("pr", 40, "review", "code-reviewer")}
         w = ao.Dispatcher(self.cfg, gh, self.st, NOW, lane="claude", worker="claude-2", busy=held).handle_prs(gh.prs)
@@ -1129,23 +1169,23 @@ class Workers(unittest.TestCase):
         d = ao.Dispatcher(self.cfg, FakeGH(), self.st, NOW, lane="claude", worker="claude-2")
         self.assertEqual(d.choose("design", "m").action, "plan")
         d = ao.Dispatcher(self.cfg, FakeGH(), self.st, NOW, lane="claude", worker="claude-2",
-                          busy={("plan", 0, "plan", "eng-manager")})
+                          busy={("plan", 0, "plan", "product-lead")})
         self.assertIsNone(d.choose("design", "m"))
 
     def test_only_the_first_worker_escalates_and_only_primary_merges(self):
-        gh = FakeGH(prs=[pr(50, "s50", ["agent:sde2"])], checks={"s50": [{"status": "completed", "conclusion": "failure"}]})
+        gh = FakeGH(prs=[pr(50, "s50", ["agent:engineer"])], checks={"s50": [{"status": "completed", "conclusion": "failure"}]})
         self.st.bump("fix:50:s50", 2)
         ao.Dispatcher(self.cfg, gh, self.st, NOW, lane="claude", worker="claude-2", lanes=["claude"]).handle_prs(gh.prs)
         self.assertEqual(gh.calls, [])
         ao.Dispatcher(self.cfg, gh, self.st, NOW, lane="claude", worker="claude", lanes=["claude"]).handle_prs(gh.prs)
         self.assertIn(("label", 50, ["needs-human"]), gh.calls)
-        gh2 = FakeGH(prs=[pr(51, "s51", ["agent:sde2"])], files={51: ["src/a.ts"]},
+        gh2 = FakeGH(prs=[pr(51, "s51", ["agent:engineer"])], files={51: ["src/a.ts"]},
                      statuses={"s51": [ok("code-reviewer"), ok("qa-engineer")]})
         ao.Dispatcher(self.cfg, gh2, self.st, NOW, lane="claude", worker="claude-2").handle_prs(gh2.prs)
         self.assertEqual(gh2.calls, [])
 
     def test_early_start_tickets_run_one_phase_ahead(self):
-        mk = lambda n, *extra: {"number": n, "labels": self.L("status:ready", "agent:sde3", *extra), "body": ""}
+        mk = lambda n, *extra: {"number": n, "labels": self.L("status:ready", "agent:engineer", *extra), "body": ""}
         gh = FakeGH(issues=[mk(60, "phase:build"), mk(61, "phase:release", "early-start"), mk(62, "phase:build", "early-start")])
         d = ao.Dispatcher(self.cfg, gh, self.st, NOW, lane="claude", worker="claude", lanes=["claude"])
         self.assertEqual(d.handle_issues(gh.issues, [], "design").issue, 62)
@@ -1271,7 +1311,7 @@ class WorkerTurns(unittest.TestCase):
                                               "deadline": time.time() + 3000})())
         return code, ran, out.getvalue()
 
-    def issues(self, *nums, role="sde2"):
+    def issues(self, *nums, role="engineer"):
         return [{"number": n, "labels": [{"name": x} for x in ("status:ready", f"agent:{role}", "phase:build")],
                  "body": ""} for n in nums]
 
@@ -1279,7 +1319,7 @@ class WorkerTurns(unittest.TestCase):
         self.cfg.d["roles"] = {}
         self.st.put("last_plan", {"world": "x", "at": time.time() - 3600, "result": "nothing"})
         code, ran, _ = self.turn(FakeGH(issues=self.issues(21)))
-        self.assertEqual((code, [r[2] for r in ran]), (ao.EXIT_RAN, [21, None]))  # issue, then the EM plans
+        self.assertEqual((code, [r[2] for r in ran]), (ao.EXIT_RAN, [21, None]))  # issue, then the product lead plans
         self.assertEqual(ran[0][3], "claude")
         self.st.put("last_plan", {"world": "y", "at": time.time(), "result": "nothing"})
         with ao.tick_lock(self.st, "claude-2"):
@@ -1415,13 +1455,13 @@ class ReviewRoundsAndCommits(unittest.TestCase):
         self.assertEqual(ao.review_rounds(bodies, []), 0)
         cfg = make_cfg(Path(tempfile.mkdtemp()))
         st = ao.State(cfg)
-        gh = FakeGH(prs=[pr(93, "aead54a", ["agent:sde3", "arch-impact"], branch="sde3/88-x")],
+        gh = FakeGH(prs=[pr(93, "aead54a", ["agent:engineer", "arch-impact"], branch="engineer/88-x")],
                     files={93: ["src/a.ts"]},
                     statuses={"aead54a": [ok("code-reviewer"), ok("qa-engineer"), ok("security-reviewer"),
                                           bad("tech-lead")]}, reviews={93: bodies})
         gh.pr_review_bodies = lambda n: bodies
         w = ao.Dispatcher(cfg, gh, st, NOW, lane="claude", lanes=["claude"], worker="claude").handle_prs(gh.prs)
-        self.assertEqual((w.role, w.action), ("sde3", "fix"))
+        self.assertEqual((w.role, w.action), ("engineer", "fix"))
         self.assertNotIn(("label", 93, ["needs-human"]), gh.calls)
 
     def git(self, repo, *args):
@@ -1581,10 +1621,10 @@ class ConflictsAndFailedWrites(unittest.TestCase):
         self._t.cleanup()
 
     def test_conflicting_pr_goes_back_to_its_author(self):
-        p = dict(pr(60, "s60", ["agent:sde2"], branch="sde2/44-hero"), mergeable="CONFLICTING")
+        p = dict(pr(60, "s60", ["agent:engineer"], branch="engineer/44-hero"), mergeable="CONFLICTING")
         gh = FakeGH(prs=[p], files={60: ["src/a.ts"]})
         w = ao.Dispatcher(self.cfg, gh, self.st, NOW, lanes=["claude"]).handle_prs(gh.prs)
-        self.assertEqual((w.role, w.action, w.pr), ("sde2", "fix", 60))
+        self.assertEqual((w.role, w.action, w.pr), ("engineer", "fix", 60))
         self.assertIn("merge conflicts with main", w.note)
         self.st.bump("conflict:60:s60", 2)
         ao.Dispatcher(self.cfg, gh, self.st, NOW, lanes=["claude"]).handle_prs(gh.prs)
@@ -1599,7 +1639,7 @@ class ConflictsAndFailedWrites(unittest.TestCase):
             def merge(self, *a):
                 raise RuntimeError("gh pr merge 62… failed: Pull request is not mergeable")
         approve = [ok("code-reviewer"), ok("qa-engineer")]
-        gh = Refusing(prs=[pr(62, "s62", ["agent:sde2"]), pr(63, "s63", ["agent:sde2"])],
+        gh = Refusing(prs=[pr(62, "s62", ["agent:engineer"]), pr(63, "s63", ["agent:engineer"])],
                       files={62: ["src/a.ts"], 63: ["src/b.ts"]}, statuses={"s62": approve, "s63": approve})
         d = ao.Dispatcher(self.cfg, gh, self.st, NOW, lanes=["claude"])
         d.handle_prs(gh.prs)
@@ -1621,12 +1661,12 @@ class DependencyLines(unittest.TestCase):
             cfg = make_cfg(Path(tmp))
             st = ao.State(cfg)
             L = lambda *n: [{"name": x} for x in n]
-            issue = {"number": 59, "labels": L("status:blocked", "agent:sde2", "phase:build"), "body": "Depends on #57"}
+            issue = {"number": 59, "labels": L("status:blocked", "agent:engineer", "phase:build"), "body": "Depends on #57"}
             gh = FakeGH(issues=[issue], states={57: "closed"})
             ao.Dispatcher(cfg, gh, st, NOW, apply=True).handle_issues(gh.issues, [], "build")
             self.assertIn(("label", 59, ["status:ready"]), gh.calls)
             # the agent blocks it again on #65 and records that in the body
-            issue2 = dict(issue, labels=L("status:blocked", "agent:sde2", "phase:build"), body="Depends on #57\nDepends on #65")
+            issue2 = dict(issue, labels=L("status:blocked", "agent:engineer", "phase:build"), body="Depends on #57\nDepends on #65")
             gh2 = FakeGH(issues=[issue2], states={57: "closed", 65: "open"})
             ao.Dispatcher(cfg, gh2, st, NOW, apply=True).handle_issues(gh2.issues, [], "build")
             self.assertEqual(gh2.calls, [])                       # #65 still open
@@ -1694,8 +1734,8 @@ class Failover(unittest.TestCase):
                                     "seven_day": {"used_percentage": seven, "resets_at": NOW + 5 * 86400}}))
 
     def test_engine_for_switches_only_when_the_other_engine_has_room(self):
-        self.assertEqual(ao.engine_for(self.cfg, "ux-designer", ["claude", "codex"]), "codex")
-        self.assertEqual(ao.engine_for(self.cfg, "ux-designer", ["claude", "codex"], {"codex"}), "claude")
+        self.assertEqual(ao.engine_for(self.cfg, "engineer", ["claude", "codex"]), "codex")
+        self.assertEqual(ao.engine_for(self.cfg, "engineer", ["claude", "codex"], {"codex"}), "claude")
         self.assertEqual(ao.engine_for(self.cfg, "tech-lead", ["claude", "codex"], {"claude"}), "codex")
         self.assertEqual(ao.engine_for(self.cfg, "tech-lead", ["claude", "codex"], {"claude", "codex"}), "claude")
         self.assertEqual(ao.engine_for(self.cfg, "tech-lead", ["claude"], {"claude"}), "claude")
@@ -1709,7 +1749,7 @@ class Failover(unittest.TestCase):
         self.assertTrue(ao.lane_fits(tight, "review"))
 
     def test_gpt_ticket_goes_to_claude_while_chatgpt_is_full_and_back_after(self):
-        gh = FakeGH(issues=[{"number": 86, "labels": self.L("status:ready", "agent:ux-designer"), "body": ""}])
+        gh = FakeGH(issues=[{"number": 86, "labels": self.L("status:ready", "agent:engineer"), "body": ""}])
         full = {"claude": self.ROOM, "codex": self.FULL}
         self.assertEqual(self.d(gh, "claude", full).choose("build", "m").issue, 86)
         self.assertIsNone(self.d(gh, "codex", full).choose("build", "m"))
@@ -1718,7 +1758,7 @@ class Failover(unittest.TestCase):
         self.assertNotEqual(getattr(self.d(gh, "claude", room).choose("build", "m"), "issue", None), 86)
 
     def test_claude_full_gpt_reviews_and_plans(self):
-        gh = FakeGH(prs=[pr(40, "s40", ["agent:sde2"], branch="sde2/31-x")], files={40: ["src/a.ts"]})
+        gh = FakeGH(prs=[pr(40, "s40", ["agent:engineer"], branch="engineer/31-x")], files={40: ["src/a.ts"]})
         hr = {"claude": dict(self.FULL, blocked="Claude plan: session usage 100% has reached your limit 100%"),
               "codex": self.ROOM}
         w = self.d(gh, "codex", hr).handle_prs(gh.prs)
@@ -1730,12 +1770,12 @@ class Failover(unittest.TestCase):
         self.assertEqual(self.d(gh, "claude", both).handle_prs(gh.prs).role, "code-reviewer")
 
     def test_switch_depends_on_run_size(self):
-        gh = FakeGH(issues=[{"number": 86, "labels": self.L("status:ready", "agent:ux-designer"), "body": ""}],
-                    prs=[pr(41, "s41", ["agent:sde3", "ui-review"], branch="sde3/88-x")], files={41: ["src/a.astro"]})
+        gh = FakeGH(issues=[{"number": 86, "labels": self.L("status:ready", "agent:engineer"), "body": ""}],
+                    prs=[pr(41, "s41", ["agent:engineer"], branch="engineer/88-x")], files={41: ["src/a.astro", ".github/workflows/ci.yml"]})
         tight = {"claude": self.ROOM, "codex": dict(self.ROOM, left=10.0)}
-        # a designer review (5%) still fits on GPT; the designer's next ticket (15%) goes to Claude
+        # a devops review (5%) still fits on GPT; the engineer's next ticket (15%) goes to Claude
         self.assertEqual(self.d(gh, "codex", tight, busy={("pr", 41, "review", "code-reviewer")}).handle_prs(gh.prs).role,
-                         "ux-designer")
+                         "devops")
         self.assertEqual(self.d(FakeGH(issues=gh.issues), "claude", tight).choose("build", "m").issue, 86)
 
     def test_lane_headroom_from_readings_and_cooldown(self):
@@ -1788,17 +1828,17 @@ class Failover(unittest.TestCase):
             self.assertEqual([(c[0], c[1]) for c in calls], [("PATCH", "repos/clockvane/website/issues/99")])
 
     def test_answer_without_commit_gets_one_re_review_before_escalation(self):
-        gh = FakeGH(prs=[pr(93, "s93", ["agent:sde3"], branch="sde3/88-x")], files={93: ["src/a.ts"]},
-                    statuses={"s93": [ok("code-reviewer"), bad("qa-engineer")]})
+        gh = FakeGH(prs=[pr(93, "s93", ["agent:engineer", "arch-impact"], branch="engineer/88-x")], files={93: ["src/a.ts"]},
+                    statuses={"s93": [ok("code-reviewer"), bad("tech-lead")]})
         d = lambda: ao.Dispatcher(self.cfg, gh, self.st, NOW, lane="claude", lanes=["claude"], worker="claude")
         w = d().handle_prs(gh.prs)
-        self.assertEqual((w.role, w.action), ("sde3", "fix"))
+        self.assertEqual((w.role, w.action), ("engineer", "fix"))
         self.assertIn("docs/engineering/evidence/", w.note)
         self.st.bump("fix:93:s93")  # the fix ran, but no new commit (evidence in a comment)
         w = d().handle_prs(gh.prs)
-        self.assertEqual((w.role, w.action, w.attempt_key), ("qa-engineer", "review", "rereview:93:s93:qa-engineer"))
+        self.assertEqual((w.role, w.action, w.attempt_key), ("tech-lead", "review", "rereview:93:s93:tech-lead"))
         self.assertIn("same commit", w.note)
-        self.st.bump("rereview:93:s93:qa-engineer")  # QA looked again and still wants changes
+        self.st.bump("rereview:93:s93:tech-lead")  # the tech lead looked again and still wants changes
         self.assertEqual(d().handle_prs(gh.prs).action, "fix")
         self.st.bump("fix:93:s93")
         self.assertIsNone(d().handle_prs(gh.prs))
@@ -1827,7 +1867,7 @@ class Failover(unittest.TestCase):
         self.assertEqual(ao.active_workers(off, self.st), ["claude", "claude-2"])
         self.assertEqual(ao.active_lanes(off, self.st), ["claude"])
         self.assertIsNone(ao.codex_off_reason(off, self.st))  # switched off on purpose: no "please run codex-check"
-        gh = FakeGH(issues=[{"number": 116, "labels": self.L("status:ready", "agent:ux-designer"), "body": ""}])
+        gh = FakeGH(issues=[{"number": 116, "labels": self.L("status:ready", "agent:principal-design-engineer"), "body": ""}])
         d = ao.Dispatcher(off, gh, self.st, NOW, lane="claude", lanes=ao.active_lanes(off, self.st), worker="claude")
         self.assertEqual(d.choose("build", "m").issue, 116)
         self.assertEqual(ao.routing_headroom(off, self.st, NOW, ao.active_lanes(off, self.st)), {})
@@ -1900,13 +1940,13 @@ class RoleModels(unittest.TestCase):
         self.assertEqual(ao.role_claude_family(self.cfg, self.ROLE), "fable")
         self.assertEqual(ao.engine_for(self.cfg, self.ROLE, ["claude", "codex"]), "claude")
         # GPT roles keep their own settings; Claude roles without config use their agent file's model
-        self.assertEqual(ao.codex_settings_for(self.cfg, "ux-designer"), ("gpt-6-astra", "high"))
-        self.assertIsNone(ao.claude_model_for(self.cfg, "ux-designer"))
+        self.assertEqual(ao.codex_settings_for(self.cfg, "engineer"), ("gpt-6-astra", "high"))
+        self.assertIsNone(ao.claude_model_for(self.cfg, "engineer"))
         self.assertIsNone(ao.claude_model_for(self.cfg, "code-reviewer"))
         self.assertEqual(ao.role_claude_family(self.cfg, "code-reviewer"), "sonnet")
         self.assertEqual(ao.codex_settings_for(self.cfg, "code-reviewer"), ("gpt-6.1-sol", "medium"))
         self.assertEqual(ao.role_run_setting(self.cfg, self.ROLE, "max_turns", "implement", 40), 200)
-        self.assertEqual(ao.role_run_setting(self.cfg, "sde2", "max_turns", "implement", 40), 120)
+        self.assertEqual(ao.role_run_setting(self.cfg, "engineer", "max_turns", "implement", 40), 120)
         self.assertEqual(ao.run_budget(self.cfg, self.st, "implement", None, {"session": 75.0}, role=self.ROLE), 75.0)
         self.assertEqual(ao.run_budget(self.cfg, self.st, "implement", None, {"session": 75.0}), 15.0)
 
@@ -1950,7 +1990,7 @@ class RoleModels(unittest.TestCase):
         self.assertGreater(ao.model_cooldown(self.st, "fable").get("until", 0), time.time())
         self.assertEqual(self.st.doc("cooldown"), {})  # the rest of the Claude plan keeps working
         # roles without a configured model get no --model flag
-        ao.run_claude(self.cfg, self.st, ao.Work("sde2", "implement", 3, note="x"), "build")
+        ao.run_claude(self.cfg, self.st, ao.Work("engineer", "implement", 3, note="x"), "build")
         self.assertNotIn("--model", json.loads(Path(str(fake) + ".args").read_text()))
 
     def test_unavailable_model_falls_back_for_12_hours(self):
@@ -1964,7 +2004,7 @@ class RoleModels(unittest.TestCase):
         # an ordinary failure of a role without a configured model sets nothing
         self.st.put("cooldown-model-fable", {})
         self.fake_claude("tests failed")
-        ao.run_claude(self.cfg, self.st, ao.Work("sde2", "implement", 3, note="x"), "build")
+        ao.run_claude(self.cfg, self.st, ao.Work("engineer", "implement", 3, note="x"), "build")
         self.assertEqual(ao.model_cooldown(self.st, "fable"), {})
 
     def test_codex_fallback_prompt_names_the_gpt_model(self):

@@ -21,18 +21,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 TEAM = [
-    ("product-owner", "Product Owner", "Product"),
-    ("eng-manager", "Engineering Manager", "Delivery"),
+    ("product-lead", "Product Lead", "Product"),
     ("tech-lead", "Tech Lead", "Engineering"),
-    ("sde3", "SDE 3", "Engineering"),
-    ("sde2", "SDE 2", "Engineering"),
-    ("ux-designer", "UX Designer", "Design"),
-    ("content-writer", "Content Writer", "Design"),
+    ("engineer", "Engineer", "Engineering"),
+    ("principal-design-engineer", "Principal Design Engineer", "Design"),
+    ("content-writer", "Content Writer (optional)", "Design"),
     ("qa-engineer", "QA Engineer", "Quality"),
     ("code-reviewer", "Code Reviewer", "Quality"),
     ("security-reviewer", "Security Reviewer", "Quality"),
-    ("devops-lead", "DevOps Lead", "DevOps"),
-    ("devops-engineer", "DevOps Engineer", "DevOps"),
+    ("devops", "DevOps", "DevOps"),
 ]
 PHASES = ["initiation", "design", "build", "release", "operate"]
 GATES = {"gate:1": "Scope approved", "gate:2": "Design approved", "gate:3": "Go-live approved"}

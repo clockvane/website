@@ -23,7 +23,7 @@ synced `main` and set the issue to `status:in-progress`. Do not change status la
    ```
    feat(contact): add server-side validation
 
-   Agent-Role: sde3
+   Agent-Role: engineer
    ```
    Stage only the files your ticket changes, by name (`git add <file> …`, never `git add -A` or
    `git add .`), and check `git status` first: stray build output or caches must not be committed.

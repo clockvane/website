@@ -21,23 +21,24 @@ your plans have room left.
 
 | Agent | Model / effort | Does | Reviews |
 |-------|----------------|------|---------|
-| `product-owner` | **Opus** · high | PRD, personas, metrics, competitor scan — stands in for you day to day | product, content, design docs; gate PRs |
-| `eng-manager` | Sonnet · medium | Grooms the backlog, sequences sprints, opens gate PRs, retros | substitute reviewer |
-| `tech-lead` | **Opus** · high | ADR-001 stack, architecture, NFRs, standards | architecture docs, `arch-impact` PRs |
-| `ux-designer` | GPT-6 Astra · high (Claude fallback: **Opus** · high) | Creative direction, design system, live WebGL prototypes | `ui-review` PRs |
-| `content-writer` | GPT-6 Astra · high (Claude fallback: **Opus** · high) | Voice & tone, copy deck per page, SEO copy | — |
-| `sde3` | GPT-6 Astra · high (Claude fallback: **Opus** · high) | Scaffold, design-system code, shared components, forms, hard bugs | — |
-| `sde2` | GPT-6 Astra · high (Claude fallback: **Opus** · high) | Pages and sections from existing components and approved copy | — |
-| `qa-engineer` | Sonnet · medium | Test strategy, e2e / accessibility / Lighthouse suites | every code PR (runs the tests) |
-| `code-reviewer` | Sonnet · high, read-only | Independent staff-level review | every code PR |
-| `security-reviewer` | Sonnet · high, read-only in reviews | Threat model, headers/CSP, privacy | deps, pipelines, server code, forms |
-| `devops-lead` | GPT-6 Astra · high (Claude fallback: **Opus** · high) | ADR-002 hosting, CI/CD design, environments, releases, exit plan | pipeline and infra PRs |
-| `devops-engineer` | Sonnet · medium | Workflows, Dockerfile, IaC, Lighthouse CI, Dependabot | — |
-| `principal-design-engineer` | **Fable 5.2** · high (only while Fable is at its limit or not on your plan: GPT-6 Astra · extra high) | Master UI/UX + front-end engineering: audits the live site, raises it to enterprise grade through the design system, builds selected features | — (reviewed by UX, code, QA, PO) |
+| `product-lead` | **Opus** · high | PRD, scope, backlog and ready tickets, gates, retros, the Owner checklist; plans when nobody has work (was product owner + engineering manager) | product and content docs; gate PRs |
+| `tech-lead` | **Opus** · high | ADR-001 stack, architecture, NFRs, standards, hard designs | architecture, QA and security docs; `arch-impact` PRs; Gate 2 |
+| `principal-design-engineer` | **Fable 5.2** · high (only while Fable is at its limit or not on your plan: GPT-6 Astra · extra high) | Design direction, design system, wireframes, UI foundations, live-site audits, selected features (was UX designer + principal design engineer) | `ui-review` PRs, design docs |
+| `engineer` | GPT-6 Astra · high (Claude fallback: **Opus** · high) | Pages, components, forms, integrations, bug fixes (was SDE3 + SDE2) | — |
+| `qa-engineer` | Sonnet · medium | Test strategy, the e2e / accessibility / Lighthouse checks CI runs on every PR, the release test pass | Gate 3 only (CI is the per-PR evidence) |
+| `devops` | GPT-6 Astra · high (Claude fallback: **Opus** · high) | ADR-002 hosting, CI/CD, workflows, environments, releases, rollbacks, Dependabot (was DevOps lead + engineer) | pipeline and infra PRs; Gate 3 |
+| `security-reviewer` | Sonnet · high, read-only in reviews | Threat model, headers/CSP, privacy, pre-release audit | only the enquiry worker, contact handling, headers, server/auth/payment/personal-data code, `security-sensitive` |
+| `code-reviewer` | Sonnet · high, read-only | Independent staff-level review, including dependency PRs | every code PR (the default, often the only reviewer) |
+| `content-writer` (optional) | GPT-6 Astra · high (Claude fallback: **Opus** · high) | New copy decks for content-heavy tickets only | — |
 
-Why SDE3 vs SDE2 still matters with agents: the SDE3 gets the pattern-setting and tricky work at
-higher effort; the SDE2 gets well-specified tickets at lower effort and must reuse existing
-patterns. That keeps quality up and usage down.
+**Why 8 roles (v9.20, agent-kit 1.0.0).** On this site's first build (475 review verdicts on 142 PRs)
+the UX designer, tech lead and DevOps lead found real problems; QA's change requests were mostly
+"could not verify" (tool or machine problems), security found nothing in 54 reviews, and the
+engineering manager reviewed 6 times. So roles that only handed work to each other were merged, QA
+writes the checks CI runs instead of approving PRs, and a normal PR now gets one or two reviewers
+(`review-matrix.json`): the code reviewer for code, plus the design engineer for `ui-review`, devops
+for pipelines, security for sensitive code, or the tech lead for `arch-impact`. Open tickets that still
+carry a retired role's label (`agent:sde2`, `agent:devops-engineer` …) go to the role that absorbed it.
 
 ## 2. How it works
 
@@ -53,7 +54,7 @@ patterns. That keeps quality up and usage down.
            • every required review approved on the same commit → set agent-review/summary ✅
            • normal PR → squash-merge      • gate PR → label needs-human, wait for YOU
         2. claim ONE unit of work for its plan that no other worker holds:
-           fix > review > resume > next ready ticket > EM planning
+           fix > review > resume > next ready ticket > product-lead planning
         3. gate it — wait if any of these is true:
            • you haven't run `agents start` (or the window you gave has ended)
            • you used Claude Code in the last 20 min   • plan usage + runs in progress near your limit
@@ -182,11 +183,10 @@ copies of the repo, **at the same time** as the Claude agents. Which ones is set
 
 | Agent | Engine | Model |
 |-------|--------|-------|
-| UX designer | Codex | `gpt-6-astra` (effort high) |
-| SDE 3 | Codex | `gpt-6-astra` (effort high) |
-| SDE 2 | Codex | `gpt-6-astra` (effort high) |
-| DevOps lead | Codex | `gpt-6-astra` (effort high) |
-| Content writer | Codex | `gpt-6-astra` (effort high) |
+| Engineer | Codex | `gpt-6-astra` (effort high) |
+| DevOps | Codex | `gpt-6-astra` (effort high) |
+| Content writer (optional) | Codex | `gpt-6-astra` (effort high) |
+| Principal design engineer | Claude Code | `claude-fable-5-2`; GPT-6 Astra · extra high only while Fable is at its limit |
 | everyone else | Claude Code | as in `.claude/agents/*.md` |
 
 - **Same rules.** Codex reads `AGENTS.md` (which points to `CLAUDE.md`) and gets the role file and
@@ -247,7 +247,7 @@ and claims its work under a shared lock, so two agents never take the same ticke
   (Ubuntu restarts on next use). `agents doctor` warns when it's too little. When a run ends, the
   scheduler stops anything it left running (a dev or preview server, a headless browser), because agents
   can't run `kill` themselves.
-- **Early Sprint 0.** Once ADR-001 and ADR-002 are merged, the EM creates the build groundwork tickets
+- **Early Sprint 0.** Once ADR-001 and ADR-002 are merged, the product lead creates the build groundwork tickets
   (scaffold, CI, preview deploys, headers) labeled `early-start`, and the scheduler lets them run during
   the design phase, before Gate 2. Nothing visual starts early. CI and deploy PRs still wait for you to
   merge them.
@@ -262,8 +262,8 @@ and claims its work under a shared lock, so two agents never take the same ticke
 - **PRs that wait:** a PR whose description says `Depends on #N` gets no fix runs and is never escalated
   while #N is open. When #N closes, its author gets fresh fix attempts.
 - **Switching between Claude and GPT.** When one plan is at your limit (or a run would not fit under it),
-  that engine's roles run on the other engine instead of waiting: the designer and engineers move to
-  Claude, the reviewers, manager and writers move to GPT. They switch back by themselves as soon as their
+  that engine's roles run on the other engine instead of waiting: the engineer, devops and writer move to
+  Claude; the reviewers, product lead and design engineer move to GPT. They switch back by themselves as soon as their
   own plan has room again. When both plans are at your limits, the agents wait and start again by
   themselves when the first one resets. Off: `"run": {"failover": false}` in your local config.
 - **One model at its limit (v9.19).** Claude limits some model families on their own ("You've hit your
@@ -355,7 +355,7 @@ lower `effort` in the reviewer files (high → medium), or allow more runs at ni
 
 ## 7. Swapping in the real brand, domain and email later
 
-Open an issue: "Brand: real name is X, domain Y, email Z". The EM turns it into tickets: the site
+Open an issue: "Brand: real name is X, domain Y, email Z". The product lead turns it into tickets: the site
 config change (one file), DNS + custom domain steps for the host in ADR-002 (you do the account
 part), and the contact pipeline switch. Marketing agents can then be added the same way: new
 files in `.claude/agents/`, new rules in `review-matrix.json`.

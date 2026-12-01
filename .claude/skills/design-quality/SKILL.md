@@ -96,7 +96,7 @@ Open the PNGs with your file-reading tool and look at them: hierarchy, rhythm, a
 density can only be judged by eye. Compare `before` and `after` at the same width.
 
 ### 1b. Contrast, accessibility, performance
-- **Contrast:** use the script in `.claude/agents/ux-designer.md` (self-check 1). Flatten transparent
+- **Contrast:** use the script in `.claude/agents/principal-design-engineer.md` ("Contrast is computed"). Flatten transparent
   colors onto their background first.
 - **Accessibility:** `npm run test:a11y` (axe on every page). For a change, also tab through the
   changed pages at 375 and 1280 px and confirm visible focus and a logical order.

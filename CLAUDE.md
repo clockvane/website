@@ -61,21 +61,38 @@ independent reviewers, CI/CD and human sign-off gates. Speed is never a reason t
 |------------|--------------|--------------------------------------------|
 | initiation | PRD, personas, success metrics, competitor scan | Gate 1: scope approved |
 | design     | ADR-001 stack, ADR-002 hosting, architecture + NFRs, sitemap, wireframes, design system + prototype, copy deck, threat model, test strategy, CI/CD design | Gate 2: design approved |
-| build      | Sprint 0 walking skeleton (scaffold, CI, preview deploys), then feature sprints | — (EM opens Gate 3 when MVP is done) |
+| build      | Sprint 0 walking skeleton (scaffold, CI, preview deploys), then feature sprints | — (product lead opens Gate 3 when MVP is done) |
 | release    | release checklist, staging sign-off, production deploy | Gate 3: go-live approved |
 | operate    | monitoring, dependency updates, retros, iterations | — |
 Detail and RACI: `docs/sdlc/WORKFLOW.md`. Never start work that belongs to a later phase, with one
-exception: tickets of the NEXT phase labeled `early-start` (Sprint 0 groundwork the EM creates: scaffold,
+exception: tickets of the NEXT phase labeled `early-start` (Sprint 0 groundwork the product lead creates: scaffold,
 CI, preview deploys; never visual design, pages or copy) may run before the gate.
 A gate PR states a recommendation for every choice in it (for example "Recommend concept B"). Merging
 it approves the PR as written, recommendations included, and the next tickets follow them unless the
 owner's comments on that PR say otherwise.
 
+## Team and reviews (8 roles, agent-kit 1.0.0 large tier)
+`product-lead` (product, backlog, gates), `tech-lead`, `principal-design-engineer` (design system
+and UI), `engineer`, `qa-engineer`, `devops`, `security-reviewer`, `code-reviewer`, and the optional
+`content-writer`. Role files are in `.claude/agents/`; who does what is in `docs/sdlc/WORKFLOW.md`.
+- **Few, real reviews.** `agentops/review-matrix.json` gives a normal PR one or two reviewers: the
+  code reviewer for code, plus the design engineer (`ui-review`), devops (pipelines, infra), security
+  (enquiry worker, contact handling, headers, personal data, `security-sensitive`) or the tech lead
+  (`arch-impact`). Docs PRs get the one owner of that area.
+- **Labels are narrow.** `arch-impact` only for a new dependency, a new top-level folder, a data-model
+  or ADR change; `ui-review` only when visitors see a change. Never both on a page ticket.
+- **CI is the evidence.** Every acceptance criterion names the CI job or command that proves it. QA
+  writes and keeps those checks and does not approve individual PRs. A check a reviewer could not run
+  on their own machine is "could not verify", not a change request.
+- **One push per review round**; only reviewers whose files changed look again.
+
 ## Tickets
 - GitHub Issues are the backlog. Labels: `agent:<role>` (owner), `status:ready|in-progress|blocked`,
   `type:story|task|bug|docs|infra|spike`, `priority:p0..p3`, `size:s|m|l`, `phase:<name>`.
-- Definition of Ready: goal statement, acceptance criteria (Given/When/Then), out of scope,
-  dependencies written as `Depends on #N`, size ≤ L. The EM does not mark a ticket ready without these.
+- Definition of Ready: goal statement, acceptance criteria (Given/When/Then) that each name the CI
+  job or command that proves them, out of scope,
+  dependencies written as `Depends on #N`, size ≤ L. The product lead does not mark a ticket ready
+  without these.
 - One ticket = one PR, ideally under 400 changed lines (excluding lockfiles and assets).
 
 ## Repository layout (`docs/adr/ADR-003-repository-structure.md`)
@@ -87,7 +104,7 @@ owner's comments on that PR say otherwise.
   A new root file or top-level folder needs the `arch-impact` label and an update to ADR-003.
 
 ## Branches, commits, pull requests
-- Branch: `<role>/<issue>-<slug>` from the latest `main`, e.g. `sde2/42-contact-form`.
+- Branch: `<role>/<issue>-<slug>` from the latest `main`, e.g. `engineer/42-contact-form`.
 - Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `ci:`, `chore:`, `refactor:`), each with
   a trailer line `Agent-Role: <role>`. Never use `--no-verify`.
 - Open PRs with `gh pr create`, fill `.github/pull_request_template.md` completely, include
@@ -116,7 +133,7 @@ owner's comments on that PR say otherwise.
 
 ## How a run works
 The scheduler (`agentops/`) chooses one work item and starts you with a work order such as
-`ROLE=sde2 ACTION=implement ISSUE=42`. Actions: `implement`, `fix` (address review or CI),
+`ROLE=engineer ACTION=implement ISSUE=42`. Actions: `implement`, `fix` (address review or CI),
 `review`, `plan`. Follow your role file, load the `delivery-protocol` or `review-protocol` skill as
 your role file says, finish with a short hand-off comment signed `— <role>`, and stop.
 If the work order is impossible, comment why and stop; do not pick up other work. Missing input that

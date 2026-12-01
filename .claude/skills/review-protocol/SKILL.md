@@ -28,6 +28,10 @@ If `headRefOid` is not `HEAD_SHA`, stop: the scheduler will send a fresh review 
 
 Verdict is **approve** when there are zero BLOCKER and zero MAJOR findings, otherwise **changes**.
 Never block on personal taste. Maximum 10 findings, most important first.
+A check you could not run because of your own tools, machine or network is not a finding against
+the PR: write "could not verify: <why>" in the summary and decide on what you could check. CI runs
+the lint, type, unit, e2e, accessibility and Lighthouse checks on every PR; do not ask for them to
+be repeated by hand.
 
 ## 4. Write and record the verdict (one command)
 ```

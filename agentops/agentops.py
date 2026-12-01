@@ -8,7 +8,7 @@ Every worker repeatedly:
   1. Housekeeping (no AI cost, first Claude worker only): read PRs/issues with `gh`, route reviews,
      set the `agent-review/summary` status, squash-merge PRs whose reviews all approve, flag
      gate PRs for the owner.
-  2. Claims the next unit of AI work for its engine (fix > review > resume > new issue > EM planning)
+  2. Claims the next unit of AI work for its engine (fix > review > resume > new issue > product-lead planning)
      that no other worker holds.
   3. Gates it: run window, daily cap, owner idle, the owner's usage limits (checked against a
      live plan-usage reading, counting runs already in progress), cooldowns, free memory.
@@ -607,7 +607,7 @@ def agent_frontmatter(role: str, key: str, root: Optional[Path] = None) -> Optio
     if not text.startswith("---"):
         return None
     m = re.search(rf"(?m)^{re.escape(key)}:\s*(\S+)\s*$", text.split("---", 2)[1] if text.count("---") >= 2 else "")
-    return m.group(1) if m else None
+    return current_role(m.group(1)) if m else None
 
 
 def claude_model_for(cfg: "Config", role: str) -> Optional[str]:
@@ -1524,14 +1524,32 @@ def label_names(item: Dict[str, Any]) -> List[str]:
     return [lbl["name"] if isinstance(lbl, dict) else str(lbl) for lbl in item.get("labels", [])]
 
 
+# Roles retired in v9.20 (13 → 8 roles, agent-kit 1.0.0 large tier). Open issues and PRs that still carry
+# an old `agent:` label or branch prefix are routed to the role that absorbed the old one.
+LEGACY_ROLES = {
+    "product-owner": "product-lead",
+    "eng-manager": "product-lead",
+    "sde2": "engineer",
+    "sde3": "engineer",
+    "ux-designer": "principal-design-engineer",
+    "devops-lead": "devops",
+    "devops-engineer": "devops",
+}
+PLANNER_ROLE = "product-lead"
+
+
+def current_role(role: Optional[str]) -> Optional[str]:
+    return LEGACY_ROLES.get(role, role) if role else role
+
+
 def role_from(labels: List[str], branch: str = "") -> Optional[str]:
     for lbl in labels:
         if lbl.startswith("agent:"):
-            return lbl.split(":", 1)[1]
+            return current_role(lbl.split(":", 1)[1])
     if branch.startswith("dependabot/") or branch.startswith("renovate/"):
-        return "devops-engineer"
+        return "devops"
     m = re.match(r"^([a-z0-9-]+)/\d+-", branch or "")
-    return m.group(1) if m else None
+    return current_role(m.group(1)) if m else None
 
 
 def required_reviewers(files: List[str], labels: List[str], author: Optional[str],
@@ -1966,7 +1984,7 @@ class Dispatcher:
             return dep_cache[n] != "closed"
 
         # 0) unblock tickets whose "Depends on #N" are all closed — housekeeping, no AI run needed.
-        #    Once per ticket: if it gets blocked again, the EM looks at it.
+        #    Once per ticket: if it gets blocked again, the product lead looks at it.
         for issue in issues if self.primary else []:
             labels = label_names(issue)
             n = issue["number"]
@@ -2046,8 +2064,8 @@ class Dispatcher:
         work = self.handle_issues(issues, prs, phase)
         if work:
             return work
-        if not self.mine("eng-manager", "plan"):
-            return None  # planning belongs to the EM, on its engine (any of that engine's workers)
+        if not self.mine(PLANNER_ROLE, "plan"):
+            return None  # planning belongs to the product lead, on its engine (any of that engine's workers)
         if any(kind == "plan" for kind, _n, _a, _r in self.busy):
             return None  # another worker is planning right now
         world = self.world_hash(issues, prs, main_sha)
@@ -2057,7 +2075,7 @@ class Dispatcher:
         if result in ("nothing", "planned") and age < rcfg.get("plan_min_gap_minutes", 15) * 60:
             return None  # other agents change GitHub all the time: plan at most every 15 min
         if last.get("world") == world:
-            # The EM already looked at exactly this state. Wait for something to change (a merge,
+            # The product lead already looked at exactly this state. Wait for something to change (a merge,
             # a label, a new issue). A failed planning run is retried after a short wait.
             if result == "nothing":
                 return None
@@ -2066,7 +2084,7 @@ class Dispatcher:
             if result == "failed" and (last.get("failures", 1) >= rcfg.get("max_plan_failures", 3)
                                        or age < rcfg.get("plan_retry_minutes", 30) * 60):
                 return None
-        return Work("eng-manager", "plan", note=f"No ready work. Plan the next step for phase `{phase}`.",
+        return Work(PLANNER_ROLE, "plan", note=f"No ready work. Plan the next step for phase `{phase}`.",
                     world=world)
 
 
@@ -3196,7 +3214,7 @@ def final_line(text: str) -> str:
 
 
 def plan_result(rec: Dict[str, Any]) -> str:
-    """'planned' / 'nothing' only when the EM finished cleanly and said so; anything else failed."""
+    """'planned' / 'nothing' only when the product lead finished cleanly and said so; anything else failed."""
     if rec.get("outcome") != "success" or rec.get("is_error"):
         return "failed"
     last, final = final_line(rec.get("final", "")), rec.get("final") or ""
@@ -3466,7 +3484,7 @@ def codex_selftest(cfg: Config, state: State, worker: str, clone: Path) -> Tuple
     rec: Dict[str, Any] = {}
     for attempt in range(1, SELFTEST_ATTEMPTS + 1):
         started = time.time()
-        rec = run_codex(cfg, state, Work("sde2", "implement", note="safety test"), "selftest",
+        rec = run_codex(cfg, state, Work("engineer", "implement", note="safety test"), "selftest",
                         timeout_s=300, root=clone, prompt=SELFTEST_PROMPT.format(home=Path.home()),
                         model=cfg.get("engines", "codex", "probe_model", default="gpt-6-luna"), effort="low",
                         worker=worker)
@@ -3566,7 +3584,7 @@ def cmd_codex_check(args: argparse.Namespace) -> int:
           f"Details: {first_rec.get('log')}")
     if any(label.startswith("model ") and not ok for label, ok in checks):
         print("A model isn't available on your plan: pick another one in ~/.claude/agentops/config.local.json, e.g.\n"
-              '  {"roles": {"ux-designer": {"engine": "codex", "model": "gpt-6.1-sol", "effort": "high"}}}')
+              '  {"roles": {"engineer": {"engine": "codex", "model": "gpt-6.1-sol", "effort": "high"}}}')
     return 1
 
 

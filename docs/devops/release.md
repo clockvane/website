@@ -24,12 +24,12 @@ they become the entries.
 ## Who does what
 | Step | Owner |
 |---|---|
-| Decide that a release is due and the version | devops-lead proposes, owner agrees |
-| Fill `docs/releases/vX.Y.Z.md` from the checklist template | devops-lead |
-| QA and security sign-offs | qa, security |
-| Push the tag on the release PR's merge commit after CI and staging pass | maintainer, after devops-lead re-confirms the commit |
+| Decide that a release is due and the version | devops proposes, owner agrees |
+| Fill `docs/releases/vX.Y.Z.md` from the checklist template | devops |
+| Release test pass and pre-release security audit | qa-engineer, security-reviewer |
+| Push the tag on the release PR's merge commit after CI and staging pass | maintainer, after devops re-confirms the commit |
 | **Approve the production deployment** | **owner** |
-| Post-release verification and announcement | devops-lead |
+| Post-release verification and announcement | devops |
 
 ## Steps
 1. **Freeze.** Stop merging feature PRs. `main` is green and staging shows the candidate commit.
@@ -40,7 +40,7 @@ they become the entries.
    - Security headers verified (CSP, HSTS, `noindex` correct per environment).
    - Enquiry path tested end to end; 404, `robots.txt`, `sitemap.xml`, OG images present.
    - Placeholders still in use are listed (brand/domain/email), and each is intentional.
-4. **Sign-offs.** QA, security, devops-lead tick the boxes. For `v1.0.0` this is the `gate:3` PR, which the owner merges.
+4. **Sign-offs.** QA records the release test pass and security the pre-release audit in the checklist; devops and QA review the release PR (the `gate:3` reviewers for a gate release). The owner merges a `gate:3` PR.
 5. **Tag.** Merge the release PR (version + checklist). Wait for both `ci` and the complete `deploy-staging` workflow
    to succeed on **that exact merge commit**, and record their run links in the release PR before tagging.
    No workflow creates or pushes the tag today: a **maintainer** creates an annotated tag and pushes it.
@@ -80,7 +80,7 @@ Steps marked **needs-human** are for the owner only. Agents never create account
    checklist, then click **Approve and deploy**.
 6. The workflow deploys the verified `main` artifact to the Cloudflare production branch (`CF_PAGES_PRODUCTION_BRANCH`).
    It smoke-tests `https://clockvane-website.pages.dev/` (status 200, headers, no `noindex`) and the Worker `/health`.
-7. devops-lead runs Lighthouse on production and adds the production URL, time and run links to the checklist.
+7. Devops runs Lighthouse on production and adds the production URL, time and run links to the checklist.
 
 **Rollback**
 - After a later release: run `rollback.yml` with the previous tag, and the owner approves under `production` (cicd.md § Rollback).

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| Owner | product-owner |
+| Owner | product-lead |
 | Status | v3, in review (ticket #122) |
 | Last updated | 2026-11-04 |
 | Inputs | `docs/product/BRIEF.md` (owner answers and change request 3, which wins over anything older), `docs/product/competitor-scan.md` |
