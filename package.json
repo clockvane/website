@@ -60,7 +60,7 @@
     "@astrojs/check": "^0.9.12",
     "@astrojs/sitemap": "^3.7.4",
     "@axe-core/playwright": "^4.14.0",
-    "@lhci/cli": "^0.16.0",
+    "@lhci/cli": "^0.18.0",
     "@playwright/test": "^1.65.0",
     "@types/node": "^26.6.6",
     "@vitest/coverage-v8": "^5.1.0",
